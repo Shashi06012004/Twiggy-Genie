@@ -11,4 +11,6 @@ export default defineConfig({
       '/health': 'http://localhost:3001',
     },
   },
+  // Use relative paths for production on Vercel (Vite replaces with base URL in build)
+  base: '',
 })

@@ -45,7 +45,7 @@ const SUGGESTIONS = [
 ]
 
 function apiBase() {
-  return ''
+  return '/'
 }
 
 async function api(path, opts = {}, token) {
