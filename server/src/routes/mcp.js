@@ -6,13 +6,13 @@ import { getUserByToken } from '../auth.js';
 export const mcpRouter = Router();
 
 // Auth middleware for MCP
-mcpRouter.use((req, res, next) => {
+mcpRouter.use(async (req, res, next) => {
   const header = req.headers.authorization || '';
   const token = header.startsWith('Bearer ') ? header.slice(7) : (req.query.token) || null;
   if (!token) {
     return res.status(401).json({ jsonrpc: '2.0', error: { code: -32001, message: 'Missing bearer token. Use Authorization: Bearer <token>.' }, id: null });
   }
-  const user = getUserByToken(token);
+  const user = await getUserByToken(token);
   if (!user) {
     return res.status(401).json({ jsonrpc: '2.0', error: { code: -32001, message: 'Invalid bearer token.' }, id: null });
   }
@@ -47,8 +47,7 @@ mcpRouter.post('/', async (req, res) => {
   }
 });
 
-mcpRouter.get('/', async (req, res) => {
-  // Stateless mode doesn't support standalone SSE streams; return method not allowed in a friendly way.
+mcpRouter.get('/', async (_req, res) => {
   res.status(405).json({ ok: false, error: 'GET not supported in stateless mode. Use POST /mcp for MCP Streamable HTTP requests.' });
 });
 

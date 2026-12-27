@@ -40,20 +40,20 @@ const TOOL_DEFS = [
   { name: 'cancel_order', description: 'Cancel an order if not delivered/out for delivery.', parameters: { type:'object', properties:{ order_id:{type:'string'} }, required:['order_id'] } },
 ];
 
-function runTool(user, name, args) {
+async function runTool(user, name, args = {}) {
   switch (name) {
-    case 'search_restaurants': return searchRestaurants(user, args || {});
-    case 'get_menu': return getMenu(user, args.restaurant_id, args);
-    case 'add_to_cart': return addToCart(user, args.dish_id, args.qty ?? 1);
-    case 'update_cart_item': return updateCartItem(user, args.dish_id, args.qty);
-    case 'remove_from_cart': return removeFromCart(user, args.dish_id);
-    case 'clear_cart': return clearCart(user);
-    case 'view_cart': return viewCart(user);
-    case 'preview_order': return previewOrder(user, { budget_acknowledged: !!(args && args.budget_acknowledged), delivery_address: args && args.delivery_address });
-    case 'place_order': return placeOrder(user, args.confirmation_id);
-    case 'track_order': return getOrder(user, args.order_id);
-    case 'list_orders': return listOrders(user);
-    case 'cancel_order': return cancelOrder(user, args.order_id);
+    case 'search_restaurants': return await searchRestaurants(user, args);
+    case 'get_menu': return await getMenu(user, args.restaurant_id, args);
+    case 'add_to_cart': return await addToCart(user, args.dish_id, args.qty ?? 1);
+    case 'update_cart_item': return await updateCartItem(user, args.dish_id, args.qty);
+    case 'remove_from_cart': return await removeFromCart(user, args.dish_id);
+    case 'clear_cart': return await clearCart(user);
+    case 'view_cart': return await viewCart(user);
+    case 'preview_order': return await previewOrder(user, { budget_acknowledged: !!args.budget_acknowledged, delivery_address: args.delivery_address });
+    case 'place_order': return await placeOrder(user, args.confirmation_id);
+    case 'track_order': return await getOrder(user, args.order_id);
+    case 'list_orders': return await listOrders(user);
+    case 'cancel_order': return await cancelOrder(user, args.order_id);
     default: return { ok: false, error: `Unknown tool: ${name}` };
   }
 }
@@ -135,7 +135,7 @@ export async function runAgentTurn(opts) {
         if (onEvent) onEvent({ type: 'tool_call', name, args, id: tc.id });
         let result;
         try {
-          result = runTool(user, name, args);
+          result = await runTool(user, name, args);
         } catch (e) {
           result = { ok: false, error: e.message };
         }

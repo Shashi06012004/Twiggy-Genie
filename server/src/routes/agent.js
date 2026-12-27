@@ -18,7 +18,7 @@ agentRouter.post('/chat', requireAuth, async (req, res) => {
       .map((m) => ({ role: m.role, content: m.content ?? '', tool_call_id: m.tool_call_id, name: m.name, tool_calls: m.tool_calls }));
 
     const result = await runAgentTurn({ user: req.user, messages: cleaned });
-    const cart = viewCart(req.user);
+    const cart = await viewCart(req.user);
     res.json({ ok: true, reply: result.reply, messages: result.messages, toolCalls: result.toolCalls, cart });
   } catch (e) {
     console.error('[agent/chat]', e);
@@ -54,7 +54,7 @@ agentRouter.post('/chat/stream', requireAuth, async (req, res) => {
       messages: cleaned,
       onEvent: (ev) => send(ev.type || 'event', ev),
     });
-    const cart = viewCart(req.user);
+    const cart = await viewCart(req.user);
     send('done', { ok: true, reply: result.reply, messages: result.messages, toolCalls: result.toolCalls, cart });
   } catch (e) {
     console.error('[agent/stream]', e);

@@ -1,31 +1,11 @@
 import dotenv from 'dotenv';
 dotenv.config({ override: true });
-import express from 'express';
-import cors from 'cors';
-import { initDb } from './db.js';
-import { authRouter } from './routes/auth.js';
-import { commerceRouter } from './routes/commerce.js';
-import { mcpRouter } from './routes/mcp.js';
-import { agentRouter } from './routes/agent.js';
 
-initDb();
+// Dynamic imports ensure dotenv runs before db.js reads env vars.
+const { dbReady } = await import('./db.js');
+const { default: app } = await import('./app.js');
 
-const app = express();
-app.use(cors());
-app.use(express.json({ limit: '1mb' }));
-
-app.get('/health', (_req, res) => res.json({ ok: true, service: 'twiggy', time: new Date().toISOString() }));
-
-app.use('/api/auth', authRouter);
-app.use('/api', commerceRouter); // includes /api/eval/token, /api/me, /api/restaurants, cart, orders
-app.use('/api/agent', agentRouter);
-app.use('/mcp', mcpRouter);
-
-// Basic error handler
-app.use((err, _req, res, _next) => {
-  console.error('[error]', err);
-  res.status(err.status || 500).json({ ok: false, error: err.message || 'Internal error' });
-});
+await dbReady;
 
 const port = Number(process.env.PORT || 3001);
 app.listen(port, () => {

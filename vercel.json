@@ -1,0 +1,20 @@
+{
+  "version": 2,
+  "builds": [
+    { "src": "server/src/index.js", "use": "@vercel/node" },
+    { "src": "web/package.json", "use": "vite" }
+  ],
+  "routes": [
+    { "src": "/api/(.*)", "dest": "server/src/index.js" },
+    { "src": "/mcp(.*)", "dest": "server/src/index.js" },
+    { "src": "/health(.*)", "dest": "server/src/index.js" },
+    { "src": "/(.*)", "dest": "web/index.html" }
+  ],
+  "functions": {
+    "server/src/index.js": {
+      "runtime": "nodejs24",
+      "maxDuration": 60,
+      "keepAlive": true
+    }
+  }
+}

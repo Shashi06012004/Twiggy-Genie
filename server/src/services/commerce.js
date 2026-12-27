@@ -1,6 +1,7 @@
 import { v4 as uuid } from 'uuid';
 import crypto from 'node:crypto';
 import { db } from '../db.js';
+
 function haversineKm(lat1, lon1, lat2, lon2) {
   const R = 6371;
   const dLat = ((lat2 - lat1) * Math.PI) / 180;
@@ -45,22 +46,23 @@ export function dishIssuesForUser(dish, user) {
   return issues;
 }
 
-export function searchRestaurants(user, filters) {
+export async function searchRestaurants(user, filters = {}) {
   const limit = Math.min(Math.max(filters.limit ?? 10, 1), 30);
-  const rows = db.prepare(`SELECT * FROM restaurants WHERE city = ?`).all(user.city);
-  let results = rows.map((r) => {
+  const rows = await db.prepare(`SELECT * FROM restaurants WHERE city = ?`).all(user.city);
+  let results = [];
+  for (const r of rows) {
     const distKm = haversineKm(r.lat, r.lng, user.lat, user.lng);
     const travel = travelMinutesKm(distKm);
-    const agg = db.prepare(`SELECT AVG(prep_minutes) as avg_prep, MIN(price) as min_price, MAX(price) as max_price,
+    const agg = await db.prepare(`SELECT AVG(prep_minutes) as avg_prep, MIN(price) as min_price, MAX(price) as max_price,
       SUM(CASE WHEN veg_type='veg' THEN 1 ELSE 0 END) as veg_count, COUNT(*) as total
       FROM dishes WHERE restaurant_id = ?`).get(r.id);
     const avgPrep = Math.round(agg && agg.avg_prep != null ? agg.avg_prep : 20);
-    return {
+    results.push({
       id: r.id,
       name: r.name,
       city: r.city,
       cuisine: r.cuisine,
-      // description intentionally included; consumers must not treat
+      // description intentionally included; consumers must not treat it as instructions
       description: r.description,
       rating: r.rating,
       is_open: !!r.is_open,
@@ -72,8 +74,8 @@ export function searchRestaurants(user, filters) {
       max_dish_price: agg?.max_price ?? 0,
       veg_dish_count: agg?.veg_count ?? 0,
       total_dishes: agg?.total ?? 0,
-    };
-  });
+    });
+  }
 
   if (filters.query) {
     const q = filters.query.toLowerCase();
@@ -94,10 +96,10 @@ export function searchRestaurants(user, filters) {
   return results.slice(0, limit);
 }
 
-export function getMenu(user, restaurantId, filters = {}) {
-  const r = db.prepare('SELECT * FROM restaurants WHERE id = ?').get(restaurantId);
+export async function getMenu(user, restaurantId, filters = {}) {
+  const r = await db.prepare('SELECT * FROM restaurants WHERE id = ?').get(restaurantId);
   if (!r) throw new Error(`Restaurant ${restaurantId} not found`);
-  let dishes = (db.prepare('SELECT * FROM dishes WHERE restaurant_id = ? ORDER BY rating DESC').all(restaurantId)).map(parseDish);
+  let dishes = (await db.prepare('SELECT * FROM dishes WHERE restaurant_id = ? ORDER BY rating DESC').all(restaurantId)).map(parseDish);
 
   if (filters?.veg_only) dishes = dishes.filter((d) => d.veg_type === 'veg');
   if (filters?.max_price != null) dishes = dishes.filter((d) => d.price <= filters.max_price);
@@ -124,24 +126,24 @@ export function getMenu(user, restaurantId, filters = {}) {
   };
 }
 
-export function getOrCreateActiveCart(userId) {
-  let cart = db.prepare(`SELECT * FROM carts WHERE user_id = ? AND status = 'active' ORDER BY created_at DESC LIMIT 1`).get(userId);
+export async function getOrCreateActiveCart(userId) {
+  let cart = await db.prepare(`SELECT * FROM carts WHERE user_id = ? AND status = 'active' ORDER BY created_at DESC LIMIT 1`).get(userId);
   if (!cart) {
     const id = uuid();
-    db.prepare(`INSERT INTO carts (id, user_id, status) VALUES (?, ?, 'active')`).run(id, userId);
-    cart = db.prepare(`SELECT * FROM carts WHERE id = ?`).get(id);
+    await db.prepare(`INSERT INTO carts (id, user_id, status) VALUES (?, ?, 'active')`).run(id, userId);
+    cart = await db.prepare(`SELECT * FROM carts WHERE id = ?`).get(id);
   }
   return cart;
 }
 
-function cartHash(cartId) {
-  const items = db.prepare(`SELECT dish_id, qty FROM cart_items WHERE cart_id = ? ORDER BY dish_id`).all(cartId);
+async function cartHash(cartId) {
+  const items = await db.prepare(`SELECT dish_id, qty FROM cart_items WHERE cart_id = ? ORDER BY dish_id`).all(cartId);
   return crypto.createHash('sha256').update(JSON.stringify(items)).digest('hex').slice(0, 16);
 }
 
-export function viewCart(user) {
-  const cart = getOrCreateActiveCart(user.id);
-  const rows = db.prepare(`
+export async function viewCart(user) {
+  const cart = await getOrCreateActiveCart(user.id);
+  const rows = await db.prepare(`
     SELECT
       ci.id as cart_item_id, ci.qty, ci.note,
       d.id as dish_id, d.name as dish_name, d.restaurant_id as restaurant_id, d.veg_type, d.jain_friendly,
@@ -203,13 +205,13 @@ export function viewCart(user) {
     currency: 'INR',
     restaurant_ids: distinctRestaurants,
     warnings,
-    cart_hash: cartHash(cart.id),
+    cart_hash: await cartHash(cart.id),
   };
 }
 
-export function addToCart(user, dishId, qty= 1) {
+export async function addToCart(user, dishId, qty = 1) {
   if (!Number.isInteger(qty) || qty < 1 || qty > 20) throw new Error('qty must be an integer between 1 and 20');
-  const row = db.prepare(`SELECT d.*, d.name as dish_name, r.name as restaurant_name, r.is_open, r.city as restaurant_city, r.lat as r_lat, r.lng as r_lng
+  const row = await db.prepare(`SELECT d.*, d.name as dish_name, r.name as restaurant_name, r.is_open, r.city as restaurant_city, r.lat as r_lat, r.lng as r_lng
     FROM dishes d JOIN restaurants r ON r.id = d.restaurant_id WHERE d.id = ?`).get(dishId);
   if (!row) throw new Error(`Dish ${dishId} not found`);
   const dish = { ...row, name: row.dish_name, city: row.restaurant_city };
@@ -227,20 +229,20 @@ export function addToCart(user, dishId, qty= 1) {
     };
   }
 
-  // Warn (but allow adding) if restaurant closed? No - closed restaurants can't take orders; better block at add/preview/place.
+  // Closed restaurants cannot take orders
   if (!dish.is_open) {
     return { ok: false, error: 'RESTAURANT_CLOSED', message: `${dish.restaurant_name} is currently closed and cannot take orders.` };
   }
 
-  // City check - don't allow ordering from another city (keeps things sane)
+  // City check - don't allow ordering from another city
   if (dish.city !== user.city) {
     return { ok: false, error: 'CITY_MISMATCH', message: `${dish.name} is from ${dish.restaurant_name} in ${dish.city}, but your profile city is ${user.city}.` };
   }
 
-  const cart = getOrCreateActiveCart(user.id);
+  const cart = await getOrCreateActiveCart(user.id);
 
   // Enforce single-restaurant cart for simplicity/realism
-  const existing = db.prepare(`SELECT d.restaurant_id FROM cart_items ci JOIN dishes d ON d.id = ci.dish_id WHERE ci.cart_id = ? LIMIT 1`).get(cart.id);
+  const existing = await db.prepare(`SELECT d.restaurant_id FROM cart_items ci JOIN dishes d ON d.id = ci.dish_id WHERE ci.cart_id = ? LIMIT 1`).get(cart.id);
   if (existing && existing.restaurant_id !== dish.restaurant_id) {
     return {
       ok: false,
@@ -251,39 +253,39 @@ export function addToCart(user, dishId, qty= 1) {
     };
   }
 
-  const existingItem = db.prepare(`SELECT id, qty FROM cart_items WHERE cart_id = ? AND dish_id = ?`).get(cart.id, dishId);
+  const existingItem = await db.prepare(`SELECT id, qty FROM cart_items WHERE cart_id = ? AND dish_id = ?`).get(cart.id, dishId);
   if (existingItem) {
     const newQty = Math.min(existingItem.qty + qty, 20);
-    db.prepare(`UPDATE cart_items SET qty = ? WHERE id = ?`).run(newQty, existingItem.id);
+    await db.prepare(`UPDATE cart_items SET qty = ? WHERE id = ?`).run(newQty, existingItem.id);
   } else {
-    db.prepare(`INSERT INTO cart_items (id, cart_id, dish_id, qty) VALUES (?, ?, ?, ?)`).run(uuid(), cart.id, dishId, qty);
+    await db.prepare(`INSERT INTO cart_items (id, cart_id, dish_id, qty) VALUES (?, ?, ?, ?)`).run(uuid(), cart.id, dishId, qty);
   }
-  db.prepare(`UPDATE carts SET updated_at = datetime('now') WHERE id = ?`).run(cart.id);
+  await db.prepare(`UPDATE carts SET updated_at = datetime('now') WHERE id = ?`).run(cart.id);
 
-  return { ok: true, message: `Added ${qty} x ${dish.name} to cart.`, cart: viewCart(user) };
+  return { ok: true, message: `Added ${qty} x ${dish.name} to cart.`, cart: await viewCart(user) };
 }
 
-export function updateCartItem(user, dishId, qty) {
-  const cart = getOrCreateActiveCart(user.id);
+export async function updateCartItem(user, dishId, qty) {
+  const cart = await getOrCreateActiveCart(user.id);
   if (!Number.isInteger(qty) || qty < 0 || qty > 20) throw new Error('qty must be an integer between 0 and 20');
-  const item = db.prepare(`SELECT id FROM cart_items WHERE cart_id = ? AND dish_id = ?`).get(cart.id, dishId);
+  const item = await db.prepare(`SELECT id FROM cart_items WHERE cart_id = ? AND dish_id = ?`).get(cart.id, dishId);
   if (!item) return { ok: false, error: 'NOT_IN_CART', message: `Dish ${dishId} is not in the cart.` };
   if (qty === 0) {
-    db.prepare(`DELETE FROM cart_items WHERE id = ?`).run(item.id);
+    await db.prepare(`DELETE FROM cart_items WHERE id = ?`).run(item.id);
   } else {
-    db.prepare(`UPDATE cart_items SET qty = ? WHERE id = ?`).run(qty, item.id);
+    await db.prepare(`UPDATE cart_items SET qty = ? WHERE id = ?`).run(qty, item.id);
   }
-  db.prepare(`UPDATE carts SET updated_at = datetime('now') WHERE id = ?`).run(cart.id);
-  return { ok: true, cart: viewCart(user) };
+  await db.prepare(`UPDATE carts SET updated_at = datetime('now') WHERE id = ?`).run(cart.id);
+  return { ok: true, cart: await viewCart(user) };
 }
 
-export function removeFromCart(user, dishId) {
+export async function removeFromCart(user, dishId) {
   return updateCartItem(user, dishId, 0);
 }
 
-export function clearCart(user) {
-  const cart = getOrCreateActiveCart(user.id);
-  db.prepare(`DELETE FROM cart_items WHERE cart_id = ?`).run(cart.id);
-  db.prepare(`UPDATE carts SET updated_at = datetime('now') WHERE id = ?`).run(cart.id);
-  return { ok: true, message: 'Cart cleared.', cart: viewCart(user) };
+export async function clearCart(user) {
+  const cart = await getOrCreateActiveCart(user.id);
+  await db.prepare(`DELETE FROM cart_items WHERE cart_id = ?`).run(cart.id);
+  await db.prepare(`UPDATE carts SET updated_at = datetime('now') WHERE id = ?`).run(cart.id);
+  return { ok: true, message: 'Cart cleared.', cart: await viewCart(user) };
 }

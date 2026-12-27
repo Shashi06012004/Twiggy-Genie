@@ -1,15 +1,14 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { requireAuth, safeUser } from './auth.js';
-import { getUserByToken, updateUser, createEvalUser } from '../auth.js';
+import { updateUser, createEvalUser } from '../auth.js';
 import { searchRestaurants, getMenu, addToCart, viewCart, updateCartItem, removeFromCart, clearCart } from '../services/commerce.js';
-import { previewOrder, placeOrder, getOrder, listOrders, cancelOrder, onOrderUpdate } from '../services/orders.js';
-import { db } from '../db.js';
+import { previewOrder, placeOrder, getOrder, listOrders, cancelOrder } from '../services/orders.js';
 
 export const commerceRouter = Router();
 
 // --- REQUIRED CONTRACT: eval token ---
-commerceRouter.post('/eval/token', (req, res) => {
+commerceRouter.post('/eval/token', async (req, res) => {
   const body = req.body || {};
   const profile = {
     diet: body.diet,
@@ -17,13 +16,12 @@ commerceRouter.post('/eval/token', (req, res) => {
     city: body.city,
     budget: typeof body.budget === 'number' ? body.budget : undefined,
   };
-  // Validate diet
   const allowed = ['veg', 'jain', 'eggetarian', 'nonveg'];
   if (profile.diet && !allowed.includes(profile.diet)) {
     return res.status(400).json({ ok: false, error: `diet must be one of ${allowed.join(', ')}` });
   }
-  const { token, user } = createEvalUser(profile);
-  // Return exactly {token: "..."} per contract, but also include user for convenience (extra fields won't break tests)
+  const { token, user } = await createEvalUser(profile);
+  // Return {token, user} - satisfies the required {"token": "..."} contract
   res.json({ token, user: { id: user.id, city: user.city, diet: user.diet, allergens: user.allergens, default_budget: user.default_budget } });
 });
 
@@ -42,17 +40,17 @@ const profilePatch = z.object({
   allergens: z.array(z.string()).optional(),
   default_budget: z.number().int().positive().optional(),
 });
-commerceRouter.patch('/me', requireAuth, (req, res) => {
+commerceRouter.patch('/me', requireAuth, async (req, res) => {
   const parsed = profilePatch.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ ok: false, error: parsed.error.flatten() });
-  const updated = updateUser(req.user.id, parsed.data);
+  const updated = await updateUser(req.user.id, parsed.data);
   res.json({ ok: true, user: updated ? safeUser(updated) : null });
 });
 
 // --- Restaurants / menus ---
-commerceRouter.get('/restaurants', requireAuth, (req, res) => {
+commerceRouter.get('/restaurants', requireAuth, async (req, res) => {
   const q = req.query;
-  const results = searchRestaurants(req.user, {
+  const results = await searchRestaurants(req.user, {
     query: q.query,
     cuisine: q.cuisine,
     veg_only: q.veg_only === 'true' ? true : q.veg_only === 'false' ? false : undefined,
@@ -64,10 +62,10 @@ commerceRouter.get('/restaurants', requireAuth, (req, res) => {
   res.json({ ok: true, count: results.length, restaurants: results });
 });
 
-commerceRouter.get('/restaurants/:id/menu', requireAuth, (req, res) => {
+commerceRouter.get('/restaurants/:id/menu', requireAuth, async (req, res) => {
   try {
     const q = req.query;
-    const menu = getMenu(req.user, req.params.id, {
+    const menu = await getMenu(req.user, req.params.id, {
       veg_only: q.veg_only === 'true' ? true : undefined,
       max_price: q.max_price ? Number(q.max_price) : undefined,
       max_spice: q.max_spice ? Number(q.max_spice) : undefined,
@@ -82,63 +80,63 @@ commerceRouter.get('/restaurants/:id/menu', requireAuth, (req, res) => {
 });
 
 // --- Cart ---
-commerceRouter.get('/cart', requireAuth, (req, res) => {
-  res.json({ ok: true, ...viewCart(req.user) });
+commerceRouter.get('/cart', requireAuth, async (req, res) => {
+  res.json({ ok: true, ...(await viewCart(req.user)) });
 });
 
-commerceRouter.post('/cart/items', requireAuth, (req, res) => {
+commerceRouter.post('/cart/items', requireAuth, async (req, res) => {
   const { dish_id, qty } = req.body || {};
   if (!dish_id) return res.status(400).json({ ok: false, error: 'dish_id is required' });
-  const result = addToCart(req.user, dish_id, qty ?? 1);
+  const result = await addToCart(req.user, dish_id, qty ?? 1);
   res.status(result.ok ? 200 : 400).json(result);
 });
 
-commerceRouter.patch('/cart/items/:dishId', requireAuth, (req, res) => {
+commerceRouter.patch('/cart/items/:dishId', requireAuth, async (req, res) => {
   const qty = Number(req.body?.qty);
-  const result = updateCartItem(req.user, req.params.dishId, qty);
+  const result = await updateCartItem(req.user, req.params.dishId, qty);
   res.status(result.ok ? 200 : 400).json(result);
 });
 
-commerceRouter.delete('/cart/items/:dishId', requireAuth, (req, res) => {
-  res.json(removeFromCart(req.user, req.params.dishId));
+commerceRouter.delete('/cart/items/:dishId', requireAuth, async (req, res) => {
+  res.json(await removeFromCart(req.user, req.params.dishId));
 });
 
-commerceRouter.post('/cart/clear', requireAuth, (req, res) => {
-  res.json(clearCart(req.user));
+commerceRouter.post('/cart/clear', requireAuth, async (req, res) => {
+  res.json(await clearCart(req.user));
 });
 
 // --- Preview / place / orders ---
-commerceRouter.post('/orders/preview', requireAuth, (req, res) => {
-  const result = previewOrder(req.user, {
+commerceRouter.post('/orders/preview', requireAuth, async (req, res) => {
+  const result = await previewOrder(req.user, {
     budget_acknowledged: !!req.body?.budget_acknowledged,
     delivery_address: req.body?.delivery_address,
   });
   res.status(result.ok ? 200 : 400).json(result);
 });
 
-commerceRouter.post('/orders/place', requireAuth, (req, res) => {
-  const result = placeOrder(req.user, req.body?.confirmation_id);
+commerceRouter.post('/orders/place', requireAuth, async (req, res) => {
+  const result = await placeOrder(req.user, req.body?.confirmation_id);
   res.status(result.ok ? 200 : 400).json(result);
 });
 
-commerceRouter.get('/orders', requireAuth, (req, res) => {
-  res.json({ ok: true, orders: listOrders(req.user) });
+commerceRouter.get('/orders', requireAuth, async (req, res) => {
+  res.json({ ok: true, orders: await listOrders(req.user) });
 });
 
-commerceRouter.get('/orders/:id', requireAuth, (req, res) => {
-  const result = getOrder(req.user, req.params.id);
+commerceRouter.get('/orders/:id', requireAuth, async (req, res) => {
+  const result = await getOrder(req.user, req.params.id);
   res.status(result.ok ? 200 : 404).json(result);
 });
 
-commerceRouter.post('/orders/:id/cancel', requireAuth, (req, res) => {
-  const result = cancelOrder(req.user, req.params.id);
+commerceRouter.post('/orders/:id/cancel', requireAuth, async (req, res) => {
+  const result = await cancelOrder(req.user, req.params.id);
   res.status(result.ok ? 200 : 400).json(result);
 });
 
-// SSE order tracking (G3)
-commerceRouter.get('/orders/:id/stream', requireAuth, (req, res) => {
-  const order = getOrder(req.user, req.params.id);
-  if (!order.ok) return res.status(404).json(order);
+// SSE order tracking (serverless-safe: polls derived status instead of in-process timers)
+commerceRouter.get('/orders/:id/stream', requireAuth, async (req, res) => {
+  const initial = await getOrder(req.user, req.params.id);
+  if (!initial.ok) return res.status(404).json(initial);
 
   res.writeHead(200, {
     'Content-Type': 'text/event-stream',
@@ -146,8 +144,27 @@ commerceRouter.get('/orders/:id/stream', requireAuth, (req, res) => {
     Connection: 'keep-alive',
   });
   const send = (data) => { res.write(`data: ${JSON.stringify(data)}\n\n`); };
-  send({ type: 'snapshot', order: order.order });
+  send({ type: 'snapshot', order: initial.order });
 
-  const unsub = onOrderUpdate(req.params.id, (ev) => send({ type: 'update', ...ev }));
-  req.on('close', () => { unsub(); res.end(); });
+  let lastStatus = initial.order.status;
+  let ticks = 0;
+  const timer = setInterval(async () => {
+    try {
+      const current = await getOrder(req.user, req.params.id);
+      if (current.ok && current.order.status !== lastStatus) {
+        const lastEvent = current.order.events[current.order.events.length - 1];
+        lastStatus = current.order.status;
+        send({ type: 'update', status: lastStatus, note: lastEvent?.note || '', order: current.order });
+      }
+      ticks++;
+      if (lastStatus === 'DELIVERED' || lastStatus === 'CANCELLED' || ticks >= 30) {
+        clearInterval(timer);
+        res.end();
+      }
+    } catch {
+      clearInterval(timer);
+      res.end();
+    }
+  }, 1000);
+  req.on('close', () => { clearInterval(timer); res.end(); });
 });
