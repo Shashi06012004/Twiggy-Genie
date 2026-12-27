@@ -1,0 +1,10 @@
+node_modules/
+.env
+*.db
+*.db-wal
+*.db-shm
+server/twiggy.db
+server/eval-results.json
+web/dist/
+.DS_Store
+*.log
